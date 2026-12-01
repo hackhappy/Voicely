@@ -564,7 +564,7 @@ public final class FileTranscriptionQueue {
             )
         }
         _ = try requireMutableJobIndex(id: jobID, generation: generation)
-        return result
+        return result.applyingSavedVocabulary()
     }
 
     // MARK: - Run ownership

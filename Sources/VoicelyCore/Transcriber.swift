@@ -817,7 +817,8 @@ public final class Transcriber {
 
         let audioDuration = Double(audio.frameLength) / audio.format.sampleRate
         onProgress?(.finalizing)
-        return Self.filterHallucinations(raw, audioDuration: audioDuration)
+        return Vocabulary.apply(
+            Self.filterHallucinations(raw, audioDuration: audioDuration), rules: Vocabulary.savedRules())
     }
 
     /// Transcribe a single channel, returning speaker-labelled segments.
@@ -905,8 +906,10 @@ public final class Transcriber {
 
         onProgress?(.finalizing)
 
+        let vocabulary = Vocabulary.savedRules()
         return result.segments.compactMap { seg -> DialogueSegment? in
-            let clean = Self.filterHallucinations(seg.text, audioDuration: Double(seg.end - seg.start))
+            let clean = Vocabulary.apply(
+                Self.filterHallucinations(seg.text, audioDuration: Double(seg.end - seg.start)), rules: vocabulary)
             guard !clean.isEmpty else { return nil }
             return DialogueSegment(
                 speaker: speaker,
@@ -1138,7 +1141,7 @@ private final class CoordinatedSampleTranscriber: SampleTranscribing {
             throw TranscriberError.modelNotReady
         }
 
-        return try await session.coordinator.withLease(
+        let result: WhisperTranscription = try await session.coordinator.withLease(
             sessionID: session.id,
             priority: session.priority
         ) {
@@ -1156,6 +1159,7 @@ private final class CoordinatedSampleTranscriber: SampleTranscribing {
                 language: session.preferredLanguage
             )
         }
+        return result.applyingSavedVocabulary()
     }
 }
 

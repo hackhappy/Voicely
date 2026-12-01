@@ -52,6 +52,19 @@ final class ParakeetSegmentingTests: XCTestCase {
     func testEmptyEverythingYieldsNoSegments() {
         XCTAssertTrue(ParakeetEngine.makeSegments(words: [], fallbackText: "", duration: 5).isEmpty)
     }
+
+    func testOwnWordsAreThoseThatStartInsideThePhrase() {
+        let words = [
+            word("контекст", 1.5, 1.9),
+            word("своё", 2.0, 2.4),
+            word("слово.", 2.5, 3.2),
+            word("дальше", 3.0, 3.4),
+        ]
+        XCTAssertEqual(ParakeetEngine.ownWords(words, from: 2.0, to: 3.0).map(\.word), ["своё", "слово."])
+        // The first phrase has nothing before it, the last nothing after.
+        XCTAssertEqual(ParakeetEngine.ownWords(words, from: -.infinity, to: 2.0).map(\.word), ["контекст"])
+        XCTAssertEqual(ParakeetEngine.ownWords(words, from: 3.0, to: .infinity).map(\.word), ["дальше"])
+    }
 }
 
 final class ParakeetVocabularyTests: XCTestCase {
