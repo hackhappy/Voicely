@@ -801,6 +801,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             modelMenu.addItem(compareItem)
         }
 
+        let vocabularyItem = NSMenuItem(title: "Edit Vocabulary…", action: #selector(editVocabulary), keyEquivalent: "")
+        vocabularyItem.target = self
+        modelMenu.addItem(vocabularyItem)
+
         let installed = available.filter(\.isInstalled)
         if !installed.isEmpty {
             let deleteMenu = NSMenu()
@@ -2372,6 +2376,18 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func openTranscripts() {
         NSWorkspace.shared.open(storage.baseDir)
+    }
+
+    /// Open the vocabulary file in the default text editor, creating it with
+    /// a commented example first. It is read anew for every transcription.
+    @objc func editVocabulary() {
+        let url = Vocabulary.fileURL
+        if !FileManager.default.fileExists(atPath: url.path) {
+            try? FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? Vocabulary.template.write(to: url, atomically: true, encoding: .utf8)
+        }
+        NSWorkspace.shared.open(url)
     }
 
     /// Standard About panel with required open-source attribution. The speaker

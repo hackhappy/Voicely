@@ -127,24 +127,60 @@ final class ParakeetEngine: @unchecked Sendable, TranscriberEngine, SampleTransc
         // mismatched scripts during decoding.
         let hint = language.flatMap { Language(rawValue: $0.lowercased()) }
 
+        // Each phrase gets a fresh decoder: see PhraseCutter.
+        var texts: [String] = []
+        var words: [WordTiming] = []
+        for range in PhraseCutter.cut(samples) {
+            try checkCancellation(cancellationToken)
+            let phrase = try await decodePhrase(Array(samples[range]), manager: manager, language: hint)
+            guard !phrase.text.isEmpty else { continue }
+            let start = Double(range.lowerBound) / 16000.0
+            // Decoded apart, a phrase that follows a finished sentence starts with a capital.
+            let afterSentence = texts.last?.last.map { ParakeetConstants.sentenceTerminators.contains($0) } ?? false
+            texts.append(afterSentence ? Self.capitalized(phrase.text) : phrase.text)
+            if phrase.words.isEmpty {
+                // No timings for this phrase: it still has to reach the segments.
+                words.append(WordTiming(
+                    word: texts[texts.count - 1], startTime: start, endTime: Double(range.upperBound) / 16000.0))
+            }
+            for (index, word) in phrase.words.enumerated() {
+                words.append(WordTiming(
+                    word: afterSentence && index == 0 ? Self.capitalized(word.word) : word.word,
+                    startTime: word.startTime + start, endTime: word.endTime + start))
+            }
+        }
+        try checkCancellation(cancellationToken)
+
+        let text = texts.joined(separator: " ")
+        guard !text.isEmpty, !Transcriber.isHallucinationText(text) else {
+            return WhisperTranscription(text: "", segments: [], detectedLanguage: nil)
+        }
+        let duration = Double(samples.count) / 16000.0
+        let segments = Self.makeSegments(words: words, fallbackText: text, duration: duration)
+        return WhisperTranscription(text: text, segments: segments, detectedLanguage: nil)
+    }
+
+    /// One phrase -> its text and word timings, with vocabulary boosting applied.
+    private func decodePhrase(
+        _ phrase: [Float],
+        manager: AsrManager,
+        language: Language?
+    ) async throws -> (text: String, words: [WordTiming]) {
+        // FluidAudio rejects audio under 0.3 s, and a phrase can be that short.
+        let samples = phrase + [Float](repeating: 0, count: max(0, 16000 - phrase.count))
         let result: ASRResult
         do {
             var decoderState = try TdtDecoderState(decoderLayers: await manager.decoderLayerCount)
-            result = try await manager.transcribe(samples, decoderState: &decoderState, language: hint)
+            result = try await manager.transcribe(samples, decoderState: &decoderState, language: language)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
             throw TranscriberError.whisperKitFailed("Parakeet: \(error.localizedDescription)")
         }
-        try checkCancellation(cancellationToken)
 
         var text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !Transcriber.isHallucinationText(text) else {
-            return WhisperTranscription(text: "", segments: [], detectedLanguage: nil)
-        }
-
         var words = buildWordTimings(from: result.tokenTimings ?? [])
-        if let boosting = currentVocabularyBoosting(),
+        if !text.isEmpty, let boosting = currentVocabularyBoosting(),
            let rescored = await boosting.rescore(
                text: result.text, tokenTimings: result.tokenTimings ?? [], audioSamples: samples)
         {
@@ -157,9 +193,11 @@ final class ParakeetEngine: @unchecked Sendable, TranscriberEngine, SampleTransc
             }
             words = Self.applying(pairs, to: words)
         }
-        let duration = Double(samples.count) / 16000.0
-        let segments = Self.makeSegments(words: words, fallbackText: text, duration: duration)
-        return WhisperTranscription(text: text, segments: segments, detectedLanguage: nil)
+        return (text, words)
+    }
+
+    static func capitalized(_ text: String) -> String {
+        text.prefix(1).uppercased() + text.dropFirst()
     }
 
     // MARK: - Vocabulary replacements
