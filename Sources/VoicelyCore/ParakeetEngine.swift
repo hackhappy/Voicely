@@ -39,6 +39,9 @@ private enum ParakeetConstants {
     /// Word endings that close a segment. Parakeet v3 punctuates natively, so
     /// sentence boundaries arrive inside the token stream itself.
     static let sentenceTerminators: Set<Character> = [".", "!", "?", "…"]
+    /// Samples of audio heard around a phrase as context: 2 s before, 1 s after.
+    static let contextBefore = 32000
+    static let contextAfter = 16000
 }
 
 final class ParakeetEngine: @unchecked Sendable, TranscriberEngine, SampleTranscribing,
@@ -127,14 +130,34 @@ final class ParakeetEngine: @unchecked Sendable, TranscriberEngine, SampleTransc
         // mismatched scripts during decoding.
         let hint = language.flatMap { Language(rawValue: $0.lowercased()) }
 
-        // Each phrase gets a fresh decoder: see PhraseCutter.
+        // Each phrase gets a fresh decoder: see PhraseCutter. It is heard with its
+        // neighbours, and only the words that start inside it are kept: cut apart
+        // at a pause, a sentence otherwise got a period at the cut and a capital
+        // letter after it.
         var texts: [String] = []
         var words: [WordTiming] = []
         for range in PhraseCutter.cut(samples) {
             try checkCancellation(cancellationToken)
-            let phrase = try await decodePhrase(Array(samples[range]), manager: manager, language: hint)
+            var lead = min(range.lowerBound, ParakeetConstants.contextBefore)
+            let tail = min(samples.count - range.upperBound, ParakeetConstants.contextAfter)
+            var phrase = try await decodePhrase(
+                Array(samples[(range.lowerBound - lead)..<(range.upperBound + tail)]),
+                manager: manager, language: hint)
+            if lead + tail > 0 {
+                if phrase.words.isEmpty, !phrase.text.isEmpty {
+                    // No timings to cut the context away with: hear the phrase alone.
+                    phrase = try await decodePhrase(Array(samples[range]), manager: manager, language: hint)
+                    lead = 0
+                } else {
+                    let own = Self.ownWords(
+                        phrase.words,
+                        from: lead > 0 ? Double(lead) / 16000.0 : -.infinity,
+                        to: tail > 0 ? Double(lead + range.count) / 16000.0 : .infinity)
+                    phrase = (own.map(\.word).joined(separator: " "), own)
+                }
+            }
             guard !phrase.text.isEmpty else { continue }
-            let start = Double(range.lowerBound) / 16000.0
+            let start = Double(range.lowerBound - lead) / 16000.0  // where the decoded audio begins
             // Decoded apart, a phrase that follows a finished sentence starts with a capital.
             let afterSentence = texts.last?.last.map { ParakeetConstants.sentenceTerminators.contains($0) } ?? false
             texts.append(afterSentence ? Self.capitalized(phrase.text) : phrase.text)
@@ -194,6 +217,13 @@ final class ParakeetEngine: @unchecked Sendable, TranscriberEngine, SampleTransc
             words = Self.applying(pairs, to: words)
         }
         return (text, words)
+    }
+
+    /// The words that start in [from, to) seconds of the decoded audio.
+    // shortcut: a word timed over 0.25 s off (half the shortest pause) can land in
+    // the neighbouring phrase twice or in neither; widen PhraseCutter's pause if seen.
+    static func ownWords(_ words: [WordTiming], from: Double, to: Double) -> [WordTiming] {
+        words.filter { $0.startTime >= from && $0.startTime < to }
     }
 
     static func capitalized(_ text: String) -> String {
